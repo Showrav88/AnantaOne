@@ -401,6 +401,57 @@ export type WalletSummary = {
   updatedAt?: string;
 };
 
+export type TransportVehicle = {
+  id: string;
+  brand: string;
+  nickname: string;
+  plateNumber: string;
+  photoUrl: string | null;
+  isActive: boolean;
+  currentDriver?: { id: string; name: string } | null;
+  documents?: Array<{
+    docType: string;
+    image1Url: string | null;
+    image2Url: string | null;
+  }>;
+};
+
+export type TransportDriver = {
+  id: string;
+  name: string;
+  nidNumber: string | null;
+  drivingLicenseNumber: string | null;
+  phone: string;
+  emergencyContactName: string | null;
+  emergencyPhone: string | null;
+  settlementCadence: string;
+  driverSharePercent: number;
+  photoUrl: string | null;
+  nidImage1Url: string | null;
+  nidImage2Url: string | null;
+  licenseImage1Url: string | null;
+  licenseImage2Url: string | null;
+  isActive: boolean;
+};
+
+export type TransportSettlement = {
+  id: string;
+  vehicleId: string;
+  driverId: string;
+  vehicleLabel?: string;
+  driverName?: string;
+  periodStartAt: string;
+  periodEndAt: string;
+  receivedAt: string | null;
+  grossCollectedBdt: number | null;
+  driverSharePercent: number | null;
+  driverShareBdt: number | null;
+  companyShareBdt: number | null;
+  cashReceivedBdt: number | null;
+  status: string;
+  note: string | null;
+};
+
 export type SupplyPurchase = {
   id: string;
   materialId?: string | null;
@@ -1760,6 +1811,130 @@ export const api = {
         "/api/v1/owner/tags/preview",
         1,
         { method: "POST", body: JSON.stringify(body) },
+        true,
+      ),
+    transportOverview: () =>
+      getJson<{
+        ok: boolean;
+        vehicleCount: number;
+        driverCount: number;
+        openPeriod: TransportSettlement | null;
+        docTypes: string[];
+      }>("/api/v1/owner/transport/overview", 2, undefined, true),
+    transportVehicles: () =>
+      getJson<{
+        ok: boolean;
+        vehicles: TransportVehicle[];
+      }>("/api/v1/owner/transport/vehicles", 2, undefined, true),
+    createTransportVehicle: (body: Record<string, unknown>) =>
+      getJson<{ ok: boolean; vehicle: TransportVehicle }>(
+        "/api/v1/owner/transport/vehicles",
+        1,
+        { method: "POST", body: JSON.stringify(body) },
+        true,
+      ),
+    updateTransportVehicle: (id: string, body: Record<string, unknown>) =>
+      getJson<{ ok: boolean; vehicle: TransportVehicle }>(
+        `/api/v1/owner/transport/vehicles/${id}`,
+        1,
+        { method: "PATCH", body: JSON.stringify(body) },
+        true,
+      ),
+    updateTransportVehicleDoc: (
+      vehicleId: string,
+      docType: string,
+      body: Record<string, unknown>,
+    ) =>
+      getJson<{ ok: boolean }>(
+        `/api/v1/owner/transport/vehicles/${vehicleId}/docs/${docType}`,
+        1,
+        { method: "PATCH", body: JSON.stringify(body) },
+        true,
+      ),
+    transportDrivers: () =>
+      getJson<{ ok: boolean; drivers: TransportDriver[] }>(
+        "/api/v1/owner/transport/drivers",
+        2,
+        undefined,
+        true,
+      ),
+    createTransportDriver: (body: Record<string, unknown>) =>
+      getJson<{ ok: boolean; driver: TransportDriver }>(
+        "/api/v1/owner/transport/drivers",
+        1,
+        { method: "POST", body: JSON.stringify(body) },
+        true,
+      ),
+    updateTransportDriver: (id: string, body: Record<string, unknown>) =>
+      getJson<{ ok: boolean; driver: TransportDriver }>(
+        `/api/v1/owner/transport/drivers/${id}`,
+        1,
+        { method: "PATCH", body: JSON.stringify(body) },
+        true,
+      ),
+    transportAssign: (body: { vehicleId: string; driverId: string }) =>
+      getJson<{ ok: boolean }>("/api/v1/owner/transport/assign", 1, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }, true),
+    transportUnassign: (vehicleId: string) =>
+      getJson<{ ok: boolean }>("/api/v1/owner/transport/unassign", 1, {
+        method: "POST",
+        body: JSON.stringify({ vehicleId }),
+      }, true),
+    transportOpenPeriod: (body: { vehicleId: string; periodStartAt?: string }) =>
+      getJson<{ ok: boolean; settlement: TransportSettlement }>(
+        "/api/v1/owner/transport/periods/open",
+        1,
+        { method: "POST", body: JSON.stringify(body) },
+        true,
+      ),
+    transportPostSettlement: (
+      id: string,
+      body: Record<string, unknown>,
+    ) =>
+      getJson<{ ok: boolean; settlement: TransportSettlement }>(
+        `/api/v1/owner/transport/settlements/${id}/post`,
+        1,
+        { method: "POST", body: JSON.stringify(body) },
+        true,
+      ),
+    transportVoidSettlement: (id: string) =>
+      getJson<{ ok: boolean }>(
+        `/api/v1/owner/transport/settlements/${id}/void`,
+        1,
+        { method: "POST", body: JSON.stringify({}) },
+        true,
+      ),
+    transportSettlements: () =>
+      getJson<{ ok: boolean; settlements: TransportSettlement[] }>(
+        "/api/v1/owner/transport/settlements",
+        2,
+        undefined,
+        true,
+      ),
+    transportMaintenance: () =>
+      getJson<{
+        ok: boolean;
+        maintenance: Array<{
+          id: string;
+          vehicleLabel: string;
+          costName: string;
+          amountBdt: number;
+          occurredAt: string;
+          status: string;
+        }>;
+      }>("/api/v1/owner/transport/maintenance", 2, undefined, true),
+    createTransportMaintenance: (body: Record<string, unknown>) =>
+      getJson<{ ok: boolean }>("/api/v1/owner/transport/maintenance", 1, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }, true),
+    transportLedger: () =>
+      getJson<{ ok: boolean; entries: unknown[] }>(
+        "/api/v1/owner/transport/ledger",
+        2,
+        undefined,
         true,
       ),
   },
