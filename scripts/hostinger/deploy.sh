@@ -17,13 +17,14 @@ fi
 # Prisma/npm workspaces run from apps/api — link root env
 ln -sf "$ROOT/.env" "$ROOT/apps/api/.env"
 
+echo "==> npm install (include devDependencies for TypeScript/Vite builds)"
+# Load .env after install: NODE_ENV=production in .env must not strip @types/* before build.
+npm ci --include=dev
+
 # shellcheck disable=SC1091
 set -a
 source .env
 set +a
-
-echo "==> npm install"
-npm ci
 
 echo "==> Prisma generate + migrate"
 npm run db:generate -w @anantaone/api
