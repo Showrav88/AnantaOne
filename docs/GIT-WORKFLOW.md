@@ -114,6 +114,18 @@ git push origin main
 
 **Rule:** Only merge to `main` when both environments agree the code is stable.
 
+### After a release landed on `main` (sync PC + cloud + VPS)
+
+You do **not** merge GitHub PRs on your machine. PRs are already merged on GitHub. You only **pull**:
+
+| Machine | Commands |
+|---|---|
+| **Cloud Agent** | `git fetch origin` → `git checkout cloud-dev` → `git pull origin cloud-dev` (or `checkout main` + `pull origin main`) |
+| **Local PC** | `git checkout local-dev` → `git pull origin local-dev` |
+| **VPS (production)** | `cd /var/www/anantaone` → `git checkout main` → `git pull origin main` → `bash scripts/hostinger/deploy.sh` |
+
+`cloud-dev` and `local-dev` should contain the same code as `main` after sync PRs (e.g. #75 / #76). Use `main` on VPS so production always matches GitHub `main`.
+
 ---
 
 ## Branch naming
