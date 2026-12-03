@@ -42,10 +42,24 @@ export function OwnerTransportPage({ locale }: Props) {
   const [vehicles, setVehicles] = useState<TransportVehicle[]>([]);
   const [drivers, setDrivers] = useState<TransportDriver[]>([]);
   const [openPeriod, setOpenPeriod] = useState<TransportSettlement | null>(null);
-  const [ledger, setLedger] = useState<unknown[]>([]);
-  const [maintenance, setMaintenance] = useState<
-    Array<{ id: string; vehicleLabel: string; costName: string; amountBdt: number }>
+  const [ledger, setLedger] = useState<
+    Awaited<ReturnType<typeof api.owner.transportLedger>>["entries"]
   >([]);
+  const [postedSettlements, setPostedSettlements] = useState<
+    TransportSettlement[]
+  >([]);
+  const [maintenance, setMaintenance] = useState<
+    Array<{
+      id: string;
+      vehicleLabel: string;
+      costName: string;
+      amountBdt: number;
+      status: string;
+    }>
+  >([]);
+  const [collectionMode, setCollectionMode] = useState<
+    "DRIVER_KEEPS_COMMISSION" | "DRIVER_BRINGS_GROSS"
+  >("DRIVER_KEEPS_COMMISSION");
   const [error, setError] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
@@ -78,6 +92,13 @@ export function OwnerTransportPage({ locale }: Props) {
     note: "",
   });
   const [assign, setAssign] = useState({ vehicleId: "", driverId: "" });
+  const [periodStartLocal, setPeriodStartLocal] = useState("");
+  const [editDriverId, setEditDriverId] = useState<string | null>(null);
+  const [editDriverForm, setEditDriverForm] = useState({
+    driverSharePercent: "30",
+    phone: "",
+    settlementCadence: "CUSTOM" as "DAILY" | "WEEKLY" | "CUSTOM",
+  });
 
   const activeVehicles = useMemo(
     () => vehicles.filter((v) => v.isActive),
@@ -107,15 +128,20 @@ export function OwnerTransportPage({ locale }: Props) {
       api.owner.transportDrivers(),
     ]);
     setOpenPeriod(ov.openPeriod);
+    setCollectionMode(
+      (ov.settings.defaultCollectionMode as typeof collectionMode) ??
+        "DRIVER_KEEPS_COMMISSION",
+    );
     setVehicles(v.vehicles);
     setDrivers(d.drivers);
     if (!cashForm.vehicleId && v.vehicles.length === 1) {
       setCashForm((f) => ({ ...f, vehicleId: v.vehicles[0]!.id }));
       setMaintForm((f) => ({ ...f, vehicleId: v.vehicles[0]!.id }));
     }
-    if (tab === "ledger") {
+    if (tab === "ledger" || tab === "cash") {
       const l = await api.owner.transportLedger();
       setLedger(l.entries);
+      setPostedSettlements(l.settlements);
     }
     if (tab === "maintenance") {
       const m = await api.owner.transportMaintenance();
@@ -135,13 +161,20 @@ export function OwnerTransportPage({ locale }: Props) {
   }, []);
 
   useEffect(() => {
-    if (splitPreview && !cashForm.cashReceivedBdt) {
-      setCashForm((f) => ({
-        ...f,
-        cashReceivedBdt: String(splitPreview.companyShare),
-      }));
+    if (!splitPreview) return;
+    const expected =
+      collectionMode === "DRIVER_BRINGS_GROSS"
+        ? cashForm.grossCollectedBdt
+        : String(splitPreview.companyShare);
+    if (expected) {
+      setCashForm((f) => ({ ...f, cashReceivedBdt: expected }));
     }
-  }, [splitPreview?.companyShare]);
+  }, [
+    splitPreview?.companyShare,
+    splitPreview?.pct,
+    collectionMode,
+    cashForm.grossCollectedBdt,
+  ]);
 
   async function createVehicle(e: FormEvent) {
     e.preventDefault();
@@ -165,7 +198,7 @@ export function OwnerTransportPage({ locale }: Props) {
       await api.owner.createTransportVehicle(vehicleForm);
       setVehicleForm({ brand: "", nickname: "", plateNumber: "" });
       await load();
-      setOkMsg(t.common.saved);
+      setOkMsg(t.common.save);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed");
     }
@@ -246,12 +279,20 @@ export function OwnerTransportPage({ locale }: Props) {
       confirmLabel: t.common.confirmCreate,
       cancelLabel: t.common.cancel,
       details: confirmDetails(
-        [{ label: t.transportSelectVehicle, value: v?.nickname }],
+        [{ label: t.owner.transportSelectVehicle, value: v?.nickname }],
         { skipEmpty: true },
       ),
     });
     if (!decision.ok) return;
-    await api.owner.transportOpenPeriod({ vehicleId });
+    const periodStartAt = periodStartLocal
+      ? new Date(periodStartLocal).toISOString()
+      : undefined;
+    await api.owner.transportOpenPeriod({
+      vehicleId,
+      periodStartAt,
+      collectionMode,
+    });
+    setPeriodStartLocal("");
     await load();
   }
 
@@ -287,6 +328,7 @@ export function OwnerTransportPage({ locale }: Props) {
       receivedAt,
       varianceNote: cashForm.varianceNote || null,
       note: cashForm.note || null,
+      collectionMode,
     });
     setCashForm({
       vehicleId: cashForm.vehicleId,
@@ -323,6 +365,111 @@ export function OwnerTransportPage({ locale }: Props) {
       amountBdt: Number(maintForm.amountBdt),
     });
     setMaintForm({ ...maintForm, costName: "", amountBdt: "", note: "" });
+    await load();
+  }
+
+  async function uploadDriverField(
+    driverId: string,
+    field:
+      | "photoUrl"
+      | "nidImage1Url"
+      | "nidImage2Url"
+      | "licenseImage1Url"
+      | "licenseImage2Url",
+    file: File,
+  ) {
+    const decision = await confirm({
+      title: t.common.confirmUpdateTitle,
+      message: t.common.confirmUpdateMessage,
+      tone: "update",
+      confirmLabel: t.common.confirmUpdate,
+      cancelLabel: t.common.cancel,
+      details: confirmDetails(
+        [
+          { label: t.owner.fieldStaffName, value: drivers.find((d) => d.id === driverId)?.name },
+          { label: field, value: file.name },
+        ],
+        { skipEmpty: true },
+      ),
+    });
+    if (!decision.ok) return;
+    const { uploaded } = await uploadTenantMedia({
+      file,
+      purpose: "assets",
+      publicId: `transport_driver_${driverId}_${field}`,
+    });
+    await api.owner.updateTransportDriver(driverId, { [field]: uploaded.url });
+    await load();
+  }
+
+  async function saveDriverEdits(driver: TransportDriver) {
+    const decision = await confirm({
+      title: t.owner.transportEditDriver,
+      message: t.common.confirmUpdateMessage,
+      tone: "update",
+      confirmLabel: t.common.confirmUpdate,
+      cancelLabel: t.common.cancel,
+      details: confirmDetails(
+        [
+          { label: t.owner.fieldStaffName, value: driver.name },
+          {
+            label: t.owner.transportSharePercent,
+            value: `${editDriverForm.driverSharePercent}%`,
+          },
+          { label: t.owner.fieldPhone, value: editDriverForm.phone },
+        ],
+        { skipEmpty: true },
+      ),
+    });
+    if (!decision.ok) return;
+    await api.owner.updateTransportDriver(driver.id, {
+      driverSharePercent: Number(editDriverForm.driverSharePercent),
+      phone: editDriverForm.phone,
+      settlementCadence: editDriverForm.settlementCadence,
+    });
+    setEditDriverId(null);
+    await load();
+  }
+
+  async function voidSettlement(id: string) {
+    const s = postedSettlements.find((x) => x.id === id);
+    const decision = await confirm({
+      title: t.owner.transportVoidSettlement,
+      message: t.common.confirmDeleteMessage,
+      tone: "danger",
+      confirmLabel: t.common.confirmDelete,
+      cancelLabel: t.common.cancel,
+      details: confirmDetails(
+        [
+          { label: t.owner.transportGross, value: s?.grossCollectedBdt != null ? `৳${s.grossCollectedBdt}` : undefined },
+          { label: t.owner.fieldStaffName, value: s?.driverName },
+        ],
+        { skipEmpty: true },
+      ),
+    });
+    if (!decision.ok) return;
+    await api.owner.transportVoidSettlement(id);
+    await load();
+  }
+
+  async function voidMaintenance(id: string) {
+    const row = maintenance.find((m) => m.id === id);
+    const decision = await confirm({
+      title: t.owner.transportVoidMaintenance,
+      message: t.common.confirmDeleteMessage,
+      tone: "danger",
+      confirmLabel: t.common.confirmDelete,
+      cancelLabel: t.common.cancel,
+      details: confirmDetails(
+        [
+          { label: t.owner.transportCostName, value: row?.costName },
+          { label: t.owner.fieldAmount, value: row ? `৳${row.amountBdt}` : undefined },
+        ],
+        { skipEmpty: true },
+      ),
+    });
+    if (!decision.ok) return;
+    await api.owner.transportVoidMaintenance(id);
     await load();
   }
 
@@ -410,13 +557,49 @@ export function OwnerTransportPage({ locale }: Props) {
             <p className="muted">{t.owner.transportNoOpenPeriod}</p>
           )}
           {isOwner && !openPeriod && cashForm.vehicleId ? (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => void openPeriodForVehicle()}
-            >
-              {t.owner.transportOpenPeriod}
-            </button>
+            <>
+              <label>
+                {t.owner.transportCollectionMode}
+                <select
+                  value={collectionMode}
+                  onChange={(e) =>
+                    setCollectionMode(
+                      e.target.value as typeof collectionMode,
+                    )
+                  }
+                >
+                  <option value="DRIVER_KEEPS_COMMISSION">
+                    {t.owner.transportModeKeepsCommission}
+                  </option>
+                  <option value="DRIVER_BRINGS_GROSS">
+                    {t.owner.transportModeBringsGross}
+                  </option>
+                </select>
+              </label>
+              <label>
+                {t.owner.transportPeriodStart}
+                <input
+                  type="datetime-local"
+                  value={periodStartLocal}
+                  onChange={(e) => setPeriodStartLocal(e.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void openPeriodForVehicle()}
+              >
+                {t.owner.transportOpenPeriod}
+              </button>
+            </>
+          ) : null}
+          {openPeriod ? (
+            <p className="muted tiny">
+              {t.owner.transportCollectionMode}:{" "}
+              {openPeriod.collectionMode === "DRIVER_BRINGS_GROSS"
+                ? t.owner.transportModeBringsGross
+                : t.owner.transportModeKeepsCommission}
+            </p>
           ) : null}
           {openPeriod ? (
             <form className="owner-form compact" onSubmit={(e) => void postCash(e)}>
@@ -683,6 +866,161 @@ export function OwnerTransportPage({ locale }: Props) {
         </form>
       ) : null}
 
+      {tab === "drivers"
+        ? drivers.map((d) => (
+            <div key={d.id} className="panel-card">
+              <h3>
+                {d.name} — {d.driverSharePercent}%
+              </h3>
+              <p className="muted">
+                {d.phone} · {d.settlementCadence}
+              </p>
+              <button
+                type="button"
+                className="btn ghost compact"
+                onClick={() => {
+                  setEditDriverId(d.id);
+                  setEditDriverForm({
+                    driverSharePercent: String(d.driverSharePercent),
+                    phone: d.phone,
+                    settlementCadence: d.settlementCadence as
+                      | "DAILY"
+                      | "WEEKLY"
+                      | "CUSTOM",
+                  });
+                }}
+              >
+                {t.common.edit}
+              </button>
+              {editDriverId === d.id ? (
+                <div className="owner-form compact">
+                  <label>
+                    {t.owner.transportSharePercent}
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={editDriverForm.driverSharePercent}
+                      onChange={(e) =>
+                        setEditDriverForm({
+                          ...editDriverForm,
+                          driverSharePercent: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t.owner.fieldPhone}
+                    <input
+                      value={editDriverForm.phone}
+                      onChange={(e) =>
+                        setEditDriverForm({
+                          ...editDriverForm,
+                          phone: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void saveDriverEdits(d)}
+                  >
+                    {t.owner.transportEditDriver}
+                  </button>
+                </div>
+              ) : null}
+              <div className="transport-doc-block">
+                <h4>{t.owner.transportDriverPhoto}</h4>
+                <label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void uploadDriverField(d.id, "photoUrl", f);
+                    }}
+                  />
+                  {d.photoUrl ? <img src={d.photoUrl} alt="" className="thumb" /> : null}
+                </label>
+              </div>
+              <div className="transport-doc-block">
+                <h4>{t.owner.transportNidImages}</h4>
+                {(["nidImage1Url", "nidImage2Url"] as const).map((field, idx) => (
+                  <label key={field}>
+                    {idx === 0 ? t.owner.transportImage1 : t.owner.transportImage2}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void uploadDriverField(d.id, field, f);
+                      }}
+                    />
+                    {d[field] ? <img src={d[field]!} alt="" className="thumb" /> : null}
+                  </label>
+                ))}
+              </div>
+              <div className="transport-doc-block">
+                <h4>{t.owner.transportLicenseImages}</h4>
+                {(["licenseImage1Url", "licenseImage2Url"] as const).map((field, idx) => (
+                  <label key={field}>
+                    {idx === 0 ? t.owner.transportImage1 : t.owner.transportImage2}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void uploadDriverField(d.id, field, f);
+                      }}
+                    />
+                    {d[field] ? <img src={d[field]!} alt="" className="thumb" /> : null}
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))
+        : null}
+
+      {tab === "maintenance" && maintenance.length > 0 ? (
+        <div className="table-wrap panel-card">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t.owner.transportSelectVehicle}</th>
+                <th>{t.owner.transportCostName}</th>
+                <th>{t.owner.fieldAmount}</th>
+                <th>Status</th>
+                {isOwner ? <th /> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {maintenance.map((m) => (
+                <tr key={m.id}>
+                  <td>{m.vehicleLabel}</td>
+                  <td>{m.costName}</td>
+                  <td>৳{m.amountBdt.toLocaleString()}</td>
+                  <td>{m.status}</td>
+                  {isOwner ? (
+                    <td>
+                      {m.status === "POSTED" ? (
+                        <button
+                          type="button"
+                          className="btn ghost compact danger"
+                          onClick={() => void voidMaintenance(m.id)}
+                        >
+                          {t.owner.transportVoidMaintenance}
+                        </button>
+                      ) : null}
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       {tab === "maintenance" ? (
         <form className="owner-form compact" onSubmit={(e) => void postMaintenance(e)}>
           <label>
@@ -730,34 +1068,70 @@ export function OwnerTransportPage({ locale }: Props) {
       ) : null}
 
       {tab === "ledger" ? (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>{t.owner.fieldAmount}</th>
-                <th>Type</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ledger.map((row, i) => {
-                const e = row as {
-                  kind: string;
-                  transaction: { amountBdt: number; occurredAt: string };
-                };
-                return (
-                  <tr key={i}>
-                    <td>
-                      {new Date(e.transaction.occurredAt).toLocaleString()}
-                    </td>
-                    <td>৳{e.transaction.amountBdt.toLocaleString()}</td>
-                    <td>{e.kind}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="table-wrap panel-card">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>{t.owner.fieldAmount}</th>
+                  <th>Type</th>
+                  {isOwner ? <th /> : null}
+                </tr>
+              </thead>
+              <tbody>
+                {ledger.map((row) => {
+                  const e = row;
+                  const canVoidSettlement =
+                    isOwner &&
+                    e.kind === "SETTLEMENT_IN" &&
+                    e.settlementId &&
+                    e.settlement?.status === "POSTED";
+                  const canVoidMaint =
+                    isOwner &&
+                    e.kind === "MAINTENANCE" &&
+                    e.maintenanceId &&
+                    e.maintenance?.status === "POSTED";
+                  return (
+                    <tr key={e.id}>
+                      <td>
+                        {new Date(e.transaction.occurredAt).toLocaleString()}
+                      </td>
+                      <td>৳{e.transaction.amountBdt.toLocaleString()}</td>
+                      <td>{e.kind}</td>
+                      {isOwner ? (
+                        <td>
+                          {canVoidSettlement ? (
+                            <button
+                              type="button"
+                              className="btn ghost compact danger"
+                              onClick={() =>
+                                void voidSettlement(e.settlementId!)
+                              }
+                            >
+                              {t.owner.transportVoidSettlement}
+                            </button>
+                          ) : null}
+                          {canVoidMaint ? (
+                            <button
+                              type="button"
+                              className="btn ghost compact danger"
+                              onClick={() =>
+                                void voidMaintenance(e.maintenanceId!)
+                              }
+                            >
+                              {t.owner.transportVoidMaintenance}
+                            </button>
+                          ) : null}
+                        </td>
+                      ) : null}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : null}
     </div>
   );
