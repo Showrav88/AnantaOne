@@ -1,5 +1,6 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
+import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import {
@@ -21,58 +22,127 @@ import {
 
 export const ownerTransportRouter = Router();
 ownerTransportRouter.use(requireAuth, requireOwnerOrManager);
+ownerTransportRouter.use((req, res, next) => {
+  if (!req.auth?.tenantId) {
+    res.status(403).json({ ok: false, message: "No company on this account" });
+    return;
+  }
+  next();
+});
 
 function tid(req: { auth?: { tenantId: string | null } }) {
   return req.auth!.tenantId!;
 }
 
+function sendTransportError(res: Response, error: unknown) {
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === "P2021" || error.code === "P2022")
+  ) {
+    res.status(503).json({
+      ok: false,
+      message:
+        "Transport database schema is missing or outdated. Run: npm run db:migrate:deploy -w @anantaone/api",
+      code: error.code,
+    });
+    return;
+  }
+  console.error("[transport]", error);
+  const message =
+    error instanceof Error ? error.message : "Transport request failed";
+  res.status(500).json({ ok: false, message });
+}
+
+const settingsSchema = z.object({
+  defaultCollectionMode: z
+    .enum(["DRIVER_KEEPS_COMMISSION", "DRIVER_BRINGS_GROSS"])
+    .optional(),
+  cashOpenTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  allowCashVariance: z.boolean().optional(),
+});
+
+ownerTransportRouter.get("/transport/settings", async (req, res) => {
+  const settings = await ensureTransportSettings(tid(req));
+  res.json({ ok: true, settings });
+});
+
+ownerTransportRouter.patch(
+  "/transport/settings",
+  requireOwnerOnly,
+  async (req, res) => {
+    const parsed = settingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: parsed.error.message });
+      return;
+    }
+    const settings = await prisma.transportSettings.update({
+      where: { tenantId: tid(req) },
+      data: parsed.data,
+    });
+    res.json({ ok: true, settings });
+  },
+);
+
 ownerTransportRouter.get("/transport/overview", async (req, res) => {
-  const tenantId = tid(req);
-  await ensureTransportSettings(tenantId);
-  const [vehicles, drivers, openPeriod] = await Promise.all([
-    prisma.transportVehicle.count({ where: { tenantId, isActive: true } }),
-    prisma.transportDriver.count({ where: { tenantId, isActive: true } }),
-    prisma.transportDriverSettlement.findFirst({
-      where: { tenantId, status: "OPEN" },
-      include: { vehicle: true, driver: true },
-    }),
-  ]);
-  res.json({
-    ok: true,
-    vehicleCount: vehicles,
-    driverCount: drivers,
-    openPeriod: openPeriod
-      ? serializeSettlement({
-          ...openPeriod,
-          vehicle: openPeriod.vehicle,
-          driver: openPeriod.driver,
-        })
-      : null,
-    docTypes: transportDocTypes(),
-  });
+  try {
+    const tenantId = tid(req);
+    const settings = await ensureTransportSettings(tenantId);
+    const [vehicles, drivers, openPeriod] = await Promise.all([
+      prisma.transportVehicle.count({ where: { tenantId, isActive: true } }),
+      prisma.transportDriver.count({ where: { tenantId, isActive: true } }),
+      prisma.transportDriverSettlement.findFirst({
+        where: { tenantId, status: "OPEN" },
+        include: { vehicle: true, driver: true },
+      }),
+    ]);
+    res.json({
+      ok: true,
+      vehicleCount: vehicles,
+      driverCount: drivers,
+      openPeriod: openPeriod
+        ? serializeSettlement({
+            ...openPeriod,
+            vehicle: openPeriod.vehicle,
+            driver: openPeriod.driver,
+          })
+        : null,
+      docTypes: transportDocTypes(),
+      settings: {
+        defaultCollectionMode: settings.defaultCollectionMode,
+        cashOpenTime: settings.cashOpenTime,
+        allowCashVariance: settings.allowCashVariance,
+      },
+    });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 /* ── Vehicles ── */
 
 ownerTransportRouter.get("/transport/vehicles", async (req, res) => {
-  const tenantId = tid(req);
-  const list = await prisma.transportVehicle.findMany({
-    where: { tenantId },
-    include: { documents: true },
-    orderBy: [{ isActive: "desc" }, { nickname: "asc" }],
-  });
-  const withDriver = await Promise.all(
-    list.map(async (v) => {
-      const a = await activeAssignmentForVehicle(tenantId, v.id);
-      return {
-        ...serializeVehicle(v),
-        currentDriver: a
-          ? { id: a.driver.id, name: a.driver.name }
-          : null,
-      };
-    }),
-  );
-  res.json({ ok: true, vehicles: withDriver });
+  try {
+    const tenantId = tid(req);
+    const list = await prisma.transportVehicle.findMany({
+      where: { tenantId },
+      include: { documents: true },
+      orderBy: [{ isActive: "desc" }, { nickname: "asc" }],
+    });
+    const withDriver = await Promise.all(
+      list.map(async (v) => {
+        const a = await activeAssignmentForVehicle(tenantId, v.id);
+        return {
+          ...serializeVehicle(v),
+          currentDriver: a
+            ? { id: a.driver.id, name: a.driver.name }
+            : null,
+        };
+      }),
+    );
+    res.json({ ok: true, vehicles: withDriver });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 const vehicleSchema = z.object({
@@ -203,11 +273,15 @@ ownerTransportRouter.patch(
 /* ── Drivers ── */
 
 ownerTransportRouter.get("/transport/drivers", async (req, res) => {
-  const list = await prisma.transportDriver.findMany({
-    where: { tenantId: tid(req) },
-    orderBy: [{ isActive: "desc" }, { name: "asc" }],
-  });
-  res.json({ ok: true, drivers: list.map(serializeDriver) });
+  try {
+    const list = await prisma.transportDriver.findMany({
+      where: { tenantId: tid(req) },
+      orderBy: [{ isActive: "desc" }, { name: "asc" }],
+    });
+    res.json({ ok: true, drivers: list.map(serializeDriver) });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 const driverSchema = z.object({
@@ -362,6 +436,9 @@ ownerTransportRouter.get("/transport/settlements", async (req, res) => {
 const openPeriodSchema = z.object({
   vehicleId: z.string().cuid(),
   periodStartAt: z.string().datetime().optional(),
+  collectionMode: z
+    .enum(["DRIVER_KEEPS_COMMISSION", "DRIVER_BRINGS_GROSS"])
+    .optional(),
 });
 
 ownerTransportRouter.post(
@@ -411,7 +488,8 @@ ownerTransportRouter.post(
         cadenceSnapshot: driver.settlementCadence,
         periodStartAt,
         periodEndAt,
-        collectionMode: settings.defaultCollectionMode,
+        collectionMode:
+          parsed.data.collectionMode ?? settings.defaultCollectionMode,
         status: "OPEN",
         createdBy: req.auth!.id,
       },
@@ -435,6 +513,9 @@ const postSettlementSchema = z.object({
   receivedAt: z.string().datetime().optional(),
   varianceNote: z.string().max(500).nullable().optional(),
   note: z.string().max(2000).nullable().optional(),
+  collectionMode: z
+    .enum(["DRIVER_KEEPS_COMMISSION", "DRIVER_BRINGS_GROSS"])
+    .optional(),
 });
 
 ownerTransportRouter.post(
@@ -462,20 +543,31 @@ ownerTransportRouter.post(
       parsed.data.grossCollectedBdt,
       pct,
     );
+    const mode =
+      parsed.data.collectionMode ??
+      existing.collectionMode ??
+      settings.defaultCollectionMode;
+    const expectedCash =
+      mode === "DRIVER_BRINGS_GROSS"
+        ? parsed.data.grossCollectedBdt
+        : companyShareBdt;
     const variance =
-      Math.round((parsed.data.cashReceivedBdt - companyShareBdt) * 100) / 100;
+      Math.round((parsed.data.cashReceivedBdt - expectedCash) * 100) / 100;
     if (Math.abs(variance) > 0.001) {
       if (!settings.allowCashVariance) {
         res.status(400).json({
           ok: false,
-          message: "Cash received must match company share",
+          message:
+            mode === "DRIVER_BRINGS_GROSS"
+              ? "Cash received must match gross collected"
+              : "Cash received must match company share",
         });
         return;
       }
       if (!parsed.data.varianceNote?.trim()) {
         res.status(400).json({
           ok: false,
-          message: "Variance note required when cash differs from company share",
+          message: "Variance note required when cash differs from expected amount",
         });
         return;
       }
@@ -490,10 +582,14 @@ ownerTransportRouter.post(
 
     try {
       const result = await prisma.$transaction(async (tx) => {
+        const creditAmount =
+          mode === "DRIVER_BRINGS_GROSS"
+            ? parsed.data.grossCollectedBdt
+            : parsed.data.cashReceivedBdt;
         const wallet = await recordWalletTxn({
           tenantId,
           typeCode: "TRANSPORT_DRIVER_IN",
-          amountBdt: parsed.data.cashReceivedBdt,
+          amountBdt: creditAmount,
           note:
             parsed.data.note ??
             `Transport ${existing.vehicle.nickname}: gross ৳${parsed.data.grossCollectedBdt}`,
@@ -502,6 +598,40 @@ ownerTransportRouter.post(
           createdBy: req.auth!.id,
           tx,
         });
+        await tx.transportWalletLink.create({
+          data: {
+            tenantId,
+            cashTransactionId: wallet.transaction.id,
+            kind: "SETTLEMENT_IN",
+            settlementId: id,
+            vehicleId: existing.vehicleId,
+            driverId: existing.driverId,
+          },
+        });
+        let payoutTxnId: string | null = null;
+        if (mode === "DRIVER_BRINGS_GROSS" && driverShareBdt > 0) {
+          const payout = await recordWalletTxn({
+            tenantId,
+            typeCode: "TRANSPORT_DRIVER_OUT",
+            amountBdt: driverShareBdt,
+            note: `Driver share ${pct}% — ${existing.driver.name}`,
+            reference: `transport:settlement:payout:${id}`,
+            occurredAt: receivedAt,
+            createdBy: req.auth!.id,
+            tx,
+          });
+          payoutTxnId = payout.transaction.id;
+          await tx.transportWalletLink.create({
+            data: {
+              tenantId,
+              cashTransactionId: payout.transaction.id,
+              kind: "SETTLEMENT_PAYOUT",
+              settlementId: id,
+              vehicleId: existing.vehicleId,
+              driverId: existing.driverId,
+            },
+          });
+        }
         const updated = await tx.transportDriverSettlement.update({
           where: { id },
           data: {
@@ -517,20 +647,12 @@ ownerTransportRouter.post(
             varianceBdt: Math.abs(variance) > 0.001 ? variance : null,
             varianceNote: parsed.data.varianceNote ?? null,
             note: parsed.data.note ?? null,
+            collectionMode: mode,
             cashTransactionId: wallet.transaction.id,
+            payoutCashTransactionId: payoutTxnId,
             updatedBy: req.auth!.id,
           },
           include: { vehicle: true, driver: true },
-        });
-        await tx.transportWalletLink.create({
-          data: {
-            tenantId,
-            cashTransactionId: wallet.transaction.id,
-            kind: "SETTLEMENT_IN",
-            settlementId: id,
-            vehicleId: existing.vehicleId,
-            driverId: existing.driverId,
-          },
         });
         return { updated, wallet };
       });
@@ -559,24 +681,27 @@ ownerTransportRouter.post(
     const existing = await prisma.transportDriverSettlement.findFirst({
       where: { id, tenantId, status: "POSTED" },
     });
-    if (!existing?.cashTransactionId || !existing.cashReceivedBdt) {
+    if (!existing?.cashTransactionId) {
       res.status(404).json({ ok: false, message: "Posted settlement not found" });
       return;
     }
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const amount = Number(existing.cashReceivedBdt);
+        const inTxn = await tx.cashTransaction.findUniqueOrThrow({
+          where: { id: existing.cashTransactionId! },
+        });
         const wallet = await recordWalletTxn({
           tenantId,
           typeCode: "TRANSPORT_SETTLEMENT_VOID",
-          amountBdt: amount,
+          amountBdt: Number(inTxn.amountBdt),
           note: `Void transport settlement ${id}`,
           reference: `transport:void:settlement:${id}`,
           createdBy: req.auth!.id,
           tx,
         });
+        const cashTxnId = existing.cashTransactionId!;
         const originalLink = await tx.transportWalletLink.findUnique({
-          where: { cashTransactionId: existing.cashTransactionId },
+          where: { cashTransactionId: cashTxnId },
         });
         if (originalLink) {
           await tx.transportWalletLink.update({
@@ -595,6 +720,40 @@ ownerTransportRouter.post(
             reversalOfLinkId: originalLink?.id ?? null,
           },
         });
+        if (existing.payoutCashTransactionId) {
+          const payoutTxn = await tx.cashTransaction.findUniqueOrThrow({
+            where: { id: existing.payoutCashTransactionId },
+          });
+          const payoutRev = await recordWalletTxn({
+            tenantId,
+            typeCode: "TRANSPORT_MAINT_VOID",
+            amountBdt: Number(payoutTxn.amountBdt),
+            note: `Void driver payout — settlement ${id}`,
+            reference: `transport:void:payout:${id}`,
+            createdBy: req.auth!.id,
+            tx,
+          });
+          const payoutLink = await tx.transportWalletLink.findUnique({
+            where: { cashTransactionId: existing.payoutCashTransactionId },
+          });
+          if (payoutLink) {
+            await tx.transportWalletLink.update({
+              where: { id: payoutLink.id },
+              data: { voidedAt: new Date() },
+            });
+          }
+          await tx.transportWalletLink.create({
+            data: {
+              tenantId,
+              cashTransactionId: payoutRev.transaction.id,
+              kind: "REVERSAL",
+              settlementId: id,
+              vehicleId: existing.vehicleId,
+              driverId: existing.driverId,
+              reversalOfLinkId: payoutLink?.id ?? null,
+            },
+          });
+        }
         await tx.transportDriverSettlement.update({
           where: { id },
           data: { status: "VOID", voidedAt: new Date(), updatedBy: req.auth!.id },
@@ -735,8 +894,9 @@ ownerTransportRouter.post(
           createdBy: req.auth!.id,
           tx,
         });
+        const maintCashTxnId = existing.cashTransactionId!;
         const originalLink = await tx.transportWalletLink.findUnique({
-          where: { cashTransactionId: existing.cashTransactionId },
+          where: { cashTransactionId: maintCashTxnId },
         });
         if (originalLink) {
           await tx.transportWalletLink.update({
@@ -800,12 +960,30 @@ ownerTransportRouter.get("/transport/ledger", async (req, res) => {
         : null,
       maintenance: l.maintenance
         ? {
+            id: l.maintenance.id,
+            status: l.maintenance.status,
             costName: l.maintenance.costName,
             vehicleLabel: l.maintenance.vehicle
               ? `${l.maintenance.vehicle.nickname}`
               : null,
           }
         : null,
+      settlementId: l.settlementId,
+      maintenanceId: l.maintenanceId,
     })),
+    settlements: await prisma.transportDriverSettlement.findMany({
+      where: { tenantId, status: "POSTED" },
+      include: { vehicle: true, driver: true },
+      orderBy: { receivedAt: "desc" },
+      take: 50,
+    }).then((rows) =>
+      rows.map((s) =>
+        serializeSettlement({
+          ...s,
+          vehicle: s.vehicle,
+          driver: s.driver,
+        }),
+      ),
+    ),
   });
 });

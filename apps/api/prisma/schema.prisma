@@ -723,8 +723,9 @@ model CashTransaction {
   materialReverseOf  MaterialPurchase?    @relation("MaterialReverseTxn")
   cashExpense            CashExpense?
   transportWalletLink    TransportWalletLink?
-  transportSettlement    TransportDriverSettlement?  @relation("TransportSettlementTxn")
-  transportMaintenance   TransportVehicleMaintenance? @relation("TransportMaintenanceTxn")
+  transportSettlement        TransportDriverSettlement?  @relation("TransportSettlementTxn")
+  transportSettlementPayout  TransportDriverSettlement?  @relation("TransportSettlementPayoutTxn")
+  transportMaintenance       TransportVehicleMaintenance? @relation("TransportMaintenanceTxn")
 
   @@index([tenantId, occurredAt])
   @@index([walletId])
@@ -998,8 +999,9 @@ model TransportDriverSettlement {
   collectionMode      String    @default("DRIVER_KEEPS_COMMISSION")
   note                String?
   status              String    @default("OPEN")
-  cashTransactionId   String?   @unique
-  voidedAt            DateTime?
+  cashTransactionId       String?   @unique
+  payoutCashTransactionId String?   @unique
+  voidedAt                DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
   createdBy           String?
@@ -1008,8 +1010,9 @@ model TransportDriverSettlement {
   company         Company              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   vehicle         TransportVehicle     @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   driver          TransportDriver      @relation(fields: [driverId], references: [id], onDelete: Cascade)
-  cashTransaction CashTransaction?     @relation("TransportSettlementTxn", fields: [cashTransactionId], references: [id], onDelete: SetNull)
-  walletLinks     TransportWalletLink[]
+  cashTransaction       CashTransaction?     @relation("TransportSettlementTxn", fields: [cashTransactionId], references: [id], onDelete: SetNull)
+  payoutCashTransaction CashTransaction?     @relation("TransportSettlementPayoutTxn", fields: [payoutCashTransactionId], references: [id], onDelete: SetNull)
+  walletLinks           TransportWalletLink[]
 
   @@index([tenantId, status])
   @@index([vehicleId])

@@ -450,6 +450,7 @@ export type TransportSettlement = {
   cashReceivedBdt: number | null;
   status: string;
   note: string | null;
+  collectionMode?: string;
 };
 
 export type SupplyPurchase = {
@@ -1820,7 +1821,17 @@ export const api = {
         driverCount: number;
         openPeriod: TransportSettlement | null;
         docTypes: string[];
+        settings: {
+          defaultCollectionMode: string;
+          cashOpenTime: string;
+          allowCashVariance: boolean;
+        };
       }>("/api/v1/owner/transport/overview", 2, undefined, true),
+    transportUpdateSettings: (body: Record<string, unknown>) =>
+      getJson<{ ok: boolean }>("/api/v1/owner/transport/settings", 1, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }, true),
     transportVehicles: () =>
       getJson<{
         ok: boolean;
@@ -1882,7 +1893,11 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ vehicleId }),
       }, true),
-    transportOpenPeriod: (body: { vehicleId: string; periodStartAt?: string }) =>
+    transportOpenPeriod: (body: {
+      vehicleId: string;
+      periodStartAt?: string;
+      collectionMode?: string;
+    }) =>
       getJson<{ ok: boolean; settlement: TransportSettlement }>(
         "/api/v1/owner/transport/periods/open",
         1,
@@ -1931,10 +1946,29 @@ export const api = {
         body: JSON.stringify(body),
       }, true),
     transportLedger: () =>
-      getJson<{ ok: boolean; entries: unknown[] }>(
-        "/api/v1/owner/transport/ledger",
-        2,
-        undefined,
+      getJson<{
+        ok: boolean;
+        entries: Array<{
+          id: string;
+          kind: string;
+          settlementId: string | null;
+          maintenanceId: string | null;
+          transaction: CashTransaction;
+          settlement: TransportSettlement | null;
+          maintenance: {
+            id: string;
+            status: string;
+            costName: string;
+            vehicleLabel: string | null;
+          } | null;
+        }>;
+        settlements: TransportSettlement[];
+      }>("/api/v1/owner/transport/ledger", 2, undefined, true),
+    transportVoidMaintenance: (id: string) =>
+      getJson<{ ok: boolean }>(
+        `/api/v1/owner/transport/maintenance/${id}/void`,
+        1,
+        { method: "POST", body: JSON.stringify({}) },
         true,
       ),
   },
