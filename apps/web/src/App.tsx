@@ -28,6 +28,7 @@ import { PublicProductPage } from "./pages/PublicProductPage";
 import { PublicCheckoutPage } from "./pages/PublicCheckoutPage";
 import { OwnerOnlineOrdersPage } from "./pages/owner/OwnerOnlineOrdersPage";
 import { OwnerDeliveryPage } from "./pages/owner/OwnerDeliveryPage";
+import { OwnerTransportPage } from "./pages/owner/OwnerTransportPage";
 import {
   AdminCompaniesPage,
   AdminDashboardPage,
@@ -116,6 +117,10 @@ export function App() {
           <Route
             path="delivery"
             element={<OwnerDeliveryPage locale={locale} />}
+          />
+          <Route
+            path="transport"
+            element={<OwnerTransportPage locale={locale} />}
           />
         </Route>
         <Route

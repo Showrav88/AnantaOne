@@ -402,6 +402,13 @@ export function OwnerLayout({ locale, onLocale }: Props) {
               label={t.owner.navDelivery}
             />
           ) : null}
+          {isOwner || isManager ? (
+            <NavTileLink
+              to="/owner/transport"
+              icon="🛻"
+              label={t.owner.navTransport}
+            />
+          ) : null}
           {isOwner ? (
             <NavTileLink to="/owner/site" icon="🏪" label={t.owner.navSite} />
           ) : null}

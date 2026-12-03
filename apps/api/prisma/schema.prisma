@@ -142,6 +142,12 @@ model Company {
   deliveryRates      DeliveryCategoryRate[]
   deliverySettings   DeliverySettings?
   coupons            Coupon[]
+  transportSettings  TransportSettings?
+  transportVehicles  TransportVehicle[]
+  transportDrivers   TransportDriver[]
+  transportSettlements TransportDriverSettlement[]
+  transportMaintenance TransportVehicleMaintenance[]
+  transportWalletLinks TransportWalletLink[]
   division           BdDivision? @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   district           BdDistrict? @relation(fields: [districtId], references: [id], onDelete: SetNull)
   upazila            BdUpazila?  @relation(fields: [upazilaId], references: [id], onDelete: SetNull)
@@ -715,7 +721,10 @@ model CashTransaction {
   sale               Sale?
   materialPurchase   MaterialPurchase?    @relation("MaterialBuyTxn")
   materialReverseOf  MaterialPurchase?    @relation("MaterialReverseTxn")
-  cashExpense        CashExpense?
+  cashExpense            CashExpense?
+  transportWalletLink    TransportWalletLink?
+  transportSettlement    TransportDriverSettlement?  @relation("TransportSettlementTxn")
+  transportMaintenance   TransportVehicleMaintenance? @relation("TransportMaintenanceTxn")
 
   @@index([tenantId, occurredAt])
   @@index([walletId])
@@ -867,4 +876,187 @@ model CashExpense {
 
   @@index([tenantId, occurredAt])
   @@index([categoryId])
+}
+
+/// Transport module — fleet cash, driver commission, vehicle docs.
+model TransportSettings {
+  id                    String   @id @default(cuid())
+  tenantId              String   @unique
+  cashOpenTime          String   @default("08:00")
+  defaultCollectionMode String   @default("DRIVER_KEEPS_COMMISSION")
+  allowCashVariance     Boolean  @default(true)
+  timezone              String   @default("Asia/Dhaka")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  company Company @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model TransportVehicle {
+  id          String   @id @default(cuid())
+  tenantId    String
+  brand       String
+  nickname    String
+  plateNumber String
+  photoUrl    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy   String?
+  updatedBy   String?
+
+  company      Company                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  documents    TransportVehicleDocument[]
+  assignments  VehicleDriverAssignment[]
+  maintenance  TransportVehicleMaintenance[]
+  settlements  TransportDriverSettlement[]
+
+  @@unique([tenantId, plateNumber])
+  @@index([tenantId])
+}
+
+model TransportVehicleDocument {
+  id              String   @id @default(cuid())
+  tenantId        String
+  vehicleId       String
+  docType         String
+  image1Url       String?
+  image2Url       String?
+  expiryDate      DateTime?
+  updatedAt       DateTime @updatedAt
+
+  vehicle TransportVehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@unique([vehicleId, docType])
+  @@index([tenantId])
+}
+
+model TransportDriver {
+  id                     String   @id @default(cuid())
+  tenantId               String
+  name                   String
+  nidNumber              String?
+  drivingLicenseNumber   String?
+  phone                  String
+  emergencyContactName   String?
+  emergencyPhone         String?
+  settlementCadence      String   @default("CUSTOM")
+  driverSharePercent     Decimal  @default(30) @db.Decimal(5, 2)
+  photoUrl               String?
+  nidImage1Url           String?
+  nidImage2Url           String?
+  licenseImage1Url       String?
+  licenseImage2Url       String?
+  isActive               Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  createdBy              String?
+  updatedBy              String?
+
+  company     Company                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignments VehicleDriverAssignment[]
+  settlements TransportDriverSettlement[]
+
+  @@index([tenantId])
+}
+
+model VehicleDriverAssignment {
+  id           String    @id @default(cuid())
+  tenantId     String
+  vehicleId    String
+  driverId     String
+  assignedAt   DateTime  @default(now())
+  unassignedAt DateTime?
+  note         String?
+  createdBy    String?
+
+  vehicle TransportVehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver  TransportDriver  @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([vehicleId])
+  @@index([driverId])
+}
+
+model TransportDriverSettlement {
+  id                  String    @id @default(cuid())
+  tenantId            String
+  vehicleId           String
+  driverId            String
+  cadenceSnapshot     String
+  periodStartAt       DateTime
+  periodEndAt         DateTime
+  receivedAt          DateTime?
+  nextPeriodOpensAt   DateTime?
+  grossCollectedBdt   Decimal?  @db.Decimal(14, 2)
+  driverSharePercent  Decimal?  @db.Decimal(5, 2)
+  driverShareBdt      Decimal?  @db.Decimal(14, 2)
+  companyShareBdt     Decimal?  @db.Decimal(14, 2)
+  cashReceivedBdt     Decimal?  @db.Decimal(14, 2)
+  varianceBdt         Decimal?  @db.Decimal(14, 2)
+  varianceNote        String?
+  collectionMode      String    @default("DRIVER_KEEPS_COMMISSION")
+  note                String?
+  status              String    @default("OPEN")
+  cashTransactionId   String?   @unique
+  voidedAt            DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  createdBy           String?
+  updatedBy           String?
+
+  company         Company              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vehicle         TransportVehicle     @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver          TransportDriver      @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  cashTransaction CashTransaction?     @relation("TransportSettlementTxn", fields: [cashTransactionId], references: [id], onDelete: SetNull)
+  walletLinks     TransportWalletLink[]
+
+  @@index([tenantId, status])
+  @@index([vehicleId])
+  @@index([driverId])
+}
+
+model TransportVehicleMaintenance {
+  id                String    @id @default(cuid())
+  tenantId          String
+  vehicleId         String
+  costName          String
+  amountBdt         Decimal   @db.Decimal(14, 2)
+  occurredAt        DateTime  @default(now())
+  note              String?
+  status            String    @default("POSTED")
+  cashTransactionId String?   @unique
+  voidedAt          DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  createdBy         String?
+
+  company         Company              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vehicle         TransportVehicle     @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  cashTransaction CashTransaction?     @relation("TransportMaintenanceTxn", fields: [cashTransactionId], references: [id], onDelete: SetNull)
+  walletLinks     TransportWalletLink[]
+
+  @@index([tenantId, occurredAt])
+  @@index([vehicleId])
+}
+
+model TransportWalletLink {
+  id                String    @id @default(cuid())
+  tenantId          String
+  cashTransactionId String    @unique
+  kind              String
+  settlementId      String?
+  maintenanceId     String?
+  vehicleId         String?
+  driverId          String?
+  voidedAt          DateTime?
+  reversalOfLinkId  String?
+  createdAt         DateTime  @default(now())
+
+  company       Company                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  cashTransaction CashTransaction            @relation(fields: [cashTransactionId], references: [id], onDelete: Cascade)
+  settlement      TransportDriverSettlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+  maintenance     TransportVehicleMaintenance? @relation(fields: [maintenanceId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
 }
