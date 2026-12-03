@@ -162,7 +162,7 @@ sudo chown -R www-data:www-data /var/www/anantaone
 
 ```bash
 cd /var/www/anantaone
-sudo -u www-data bash -c 'source .env 2>/dev/null; npm ci'
+sudo -u www-data npm ci --include=dev
 sudo -u www-data npm run db:generate -w @anantaone/api
 sudo -u www-data npm run db:migrate:deploy -w @anantaone/api
 sudo -u www-data npm run db:seed -w @anantaone/api    # first time only
