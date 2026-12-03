@@ -1,5 +1,6 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
+import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import {
@@ -21,9 +22,35 @@ import {
 
 export const ownerTransportRouter = Router();
 ownerTransportRouter.use(requireAuth, requireOwnerOrManager);
+ownerTransportRouter.use((req, res, next) => {
+  if (!req.auth?.tenantId) {
+    res.status(403).json({ ok: false, message: "No company on this account" });
+    return;
+  }
+  next();
+});
 
 function tid(req: { auth?: { tenantId: string | null } }) {
   return req.auth!.tenantId!;
+}
+
+function sendTransportError(res: Response, error: unknown) {
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === "P2021" || error.code === "P2022")
+  ) {
+    res.status(503).json({
+      ok: false,
+      message:
+        "Transport database schema is missing or outdated. Run: npm run db:migrate:deploy -w @anantaone/api",
+      code: error.code,
+    });
+    return;
+  }
+  console.error("[transport]", error);
+  const message =
+    error instanceof Error ? error.message : "Transport request failed";
+  res.status(500).json({ ok: false, message });
 }
 
 const settingsSchema = z.object({
@@ -57,57 +84,65 @@ ownerTransportRouter.patch(
 );
 
 ownerTransportRouter.get("/transport/overview", async (req, res) => {
-  const tenantId = tid(req);
-  const settings = await ensureTransportSettings(tenantId);
-  const [vehicles, drivers, openPeriod] = await Promise.all([
-    prisma.transportVehicle.count({ where: { tenantId, isActive: true } }),
-    prisma.transportDriver.count({ where: { tenantId, isActive: true } }),
-    prisma.transportDriverSettlement.findFirst({
-      where: { tenantId, status: "OPEN" },
-      include: { vehicle: true, driver: true },
-    }),
-  ]);
-  res.json({
-    ok: true,
-    vehicleCount: vehicles,
-    driverCount: drivers,
-    openPeriod: openPeriod
-      ? serializeSettlement({
-          ...openPeriod,
-          vehicle: openPeriod.vehicle,
-          driver: openPeriod.driver,
-        })
-      : null,
-    docTypes: transportDocTypes(),
-    settings: {
-      defaultCollectionMode: settings.defaultCollectionMode,
-      cashOpenTime: settings.cashOpenTime,
-      allowCashVariance: settings.allowCashVariance,
-    },
-  });
+  try {
+    const tenantId = tid(req);
+    const settings = await ensureTransportSettings(tenantId);
+    const [vehicles, drivers, openPeriod] = await Promise.all([
+      prisma.transportVehicle.count({ where: { tenantId, isActive: true } }),
+      prisma.transportDriver.count({ where: { tenantId, isActive: true } }),
+      prisma.transportDriverSettlement.findFirst({
+        where: { tenantId, status: "OPEN" },
+        include: { vehicle: true, driver: true },
+      }),
+    ]);
+    res.json({
+      ok: true,
+      vehicleCount: vehicles,
+      driverCount: drivers,
+      openPeriod: openPeriod
+        ? serializeSettlement({
+            ...openPeriod,
+            vehicle: openPeriod.vehicle,
+            driver: openPeriod.driver,
+          })
+        : null,
+      docTypes: transportDocTypes(),
+      settings: {
+        defaultCollectionMode: settings.defaultCollectionMode,
+        cashOpenTime: settings.cashOpenTime,
+        allowCashVariance: settings.allowCashVariance,
+      },
+    });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 /* ── Vehicles ── */
 
 ownerTransportRouter.get("/transport/vehicles", async (req, res) => {
-  const tenantId = tid(req);
-  const list = await prisma.transportVehicle.findMany({
-    where: { tenantId },
-    include: { documents: true },
-    orderBy: [{ isActive: "desc" }, { nickname: "asc" }],
-  });
-  const withDriver = await Promise.all(
-    list.map(async (v) => {
-      const a = await activeAssignmentForVehicle(tenantId, v.id);
-      return {
-        ...serializeVehicle(v),
-        currentDriver: a
-          ? { id: a.driver.id, name: a.driver.name }
-          : null,
-      };
-    }),
-  );
-  res.json({ ok: true, vehicles: withDriver });
+  try {
+    const tenantId = tid(req);
+    const list = await prisma.transportVehicle.findMany({
+      where: { tenantId },
+      include: { documents: true },
+      orderBy: [{ isActive: "desc" }, { nickname: "asc" }],
+    });
+    const withDriver = await Promise.all(
+      list.map(async (v) => {
+        const a = await activeAssignmentForVehicle(tenantId, v.id);
+        return {
+          ...serializeVehicle(v),
+          currentDriver: a
+            ? { id: a.driver.id, name: a.driver.name }
+            : null,
+        };
+      }),
+    );
+    res.json({ ok: true, vehicles: withDriver });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 const vehicleSchema = z.object({
@@ -238,11 +273,15 @@ ownerTransportRouter.patch(
 /* ── Drivers ── */
 
 ownerTransportRouter.get("/transport/drivers", async (req, res) => {
-  const list = await prisma.transportDriver.findMany({
-    where: { tenantId: tid(req) },
-    orderBy: [{ isActive: "desc" }, { name: "asc" }],
-  });
-  res.json({ ok: true, drivers: list.map(serializeDriver) });
+  try {
+    const list = await prisma.transportDriver.findMany({
+      where: { tenantId: tid(req) },
+      orderBy: [{ isActive: "desc" }, { name: "asc" }],
+    });
+    res.json({ ok: true, drivers: list.map(serializeDriver) });
+  } catch (error) {
+    sendTransportError(res, error);
+  }
 });
 
 const driverSchema = z.object({
